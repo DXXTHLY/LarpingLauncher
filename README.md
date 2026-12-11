@@ -1,0 +1,2 @@
+# LarpingLauncher
+Launcher for Larp
