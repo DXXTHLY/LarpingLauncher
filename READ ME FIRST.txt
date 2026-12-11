@@ -1,0 +1,31 @@
+LARPINGLAUNCHER - BUILD YOUR OWN EXE (memes)
+==================================================
+
+You need: Windows 10 or 11 and an internet connection. That's it.
+
+1. Right-click the ZIP you downloaded > "Extract All..." > Extract.
+   (Do not run things from inside the zip - extract it first.)
+
+2. Open the extracted "LarpingBuild" folder. You should see 3 files:
+      Build-Exe.cmd
+      LarpingLauncher.ps1
+      LarpingLauncher.ico
+
+3. Double-click  Build-Exe.cmd
+   - A black window opens and works for about a minute.
+   - If it asks "Do you want to install..." type  Y  and press Enter.
+   - Wait until it says DONE!
+
+4. A new file  LarpingLauncher.exe  now appears in the same folder.
+
+5. Move  LarpingLauncher.exe  into your Larp folder
+   (the one that has options.ini and a "bin" folder in it).
+
+6. Double-click it. Done!
+
+SHARING:
+--------------------
+Send them ONLY  LarpingLauncher.exe  (zip it first so Discord/email don't block it).
+They put it in their own Larp folder and run it.
+
+If Windows says "Windows protected your PC": click "More info", then "Run anyway".
