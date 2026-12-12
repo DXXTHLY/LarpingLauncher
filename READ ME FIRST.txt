@@ -1,4 +1,4 @@
-LARPINGLAUNCHER - BUILD YOUR OWN EXE (memes)
+LARPINGLAUNCHER - BUILD YOUR OWN EXE 
 ==================================================
 
 You need: Windows 10 or 11 and an internet connection. That's it.
@@ -23,9 +23,3 @@ You need: Windows 10 or 11 and an internet connection. That's it.
 
 6. Double-click it. Done!
 
-SHARING:
---------------------
-Send them ONLY  LarpingLauncher.exe  (zip it first so Discord/email don't block it).
-They put it in their own Larp folder and run it.
-
-If Windows says "Windows protected your PC": click "More info", then "Run anyway".

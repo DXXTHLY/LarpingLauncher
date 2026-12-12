@@ -11,7 +11,7 @@ if exist LarpingLauncher.exe (
   echo  DONE! LarpingLauncher.exe is now in this folder.
   echo  Move it into your Larp folder and double-click it.
 ) else (
-  echo  Something went wrong - take a screenshot of the messages above and open an issue on the GitHub page.
+  echo  Something went wrong - take a screenshot of the messages above and send it to me.
 )
 echo.
 pause
