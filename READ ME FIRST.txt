@@ -1,4 +1,4 @@
-LARPINGLAUNCHER - BUILD YOUR OWN EXE 
+LARPINGLAUNCHER - BUILD YOUR OWN EXE
 ==================================================
 
 You need: Windows 10 or 11 and an internet connection. That's it.
@@ -22,4 +22,3 @@ You need: Windows 10 or 11 and an internet connection. That's it.
    (the one that has options.ini and a "bin" folder in it).
 
 6. Double-click it. Done!
-

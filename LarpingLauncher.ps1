@@ -10,7 +10,7 @@ public class LlDwm { [DllImport("dwmapi.dll")] public static extern int DwmSetWi
 
 $ProcPath = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
 $IsExe    = ([IO.Path]::GetFileNameWithoutExtension($ProcPath) -notmatch '^(powershell|pwsh)(_ise)?$')
-$AppVersion = '1.2.0'
+$AppVersion = '1.2.1'
 $Self     = $MyInvocation.MyCommand.Path
 if ($IsExe -or -not $Self) { $Self = $ProcPath }
 $Root    = Split-Path -Parent $Self
