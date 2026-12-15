@@ -7,10 +7,19 @@ using System; using System.Runtime.InteropServices;
 public class LlDwm { [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr h, int a, ref int v, int s); }
 "@
 } catch {}
+try {
+Add-Type -TypeDefinition @"
+using System; using System.Runtime.InteropServices;
+public class LlMem {
+  [DllImport("kernel32.dll")] static extern bool SetProcessWorkingSetSize(IntPtr p, IntPtr min, IntPtr max);
+  public static void Trim() { GC.Collect(); SetProcessWorkingSetSize(System.Diagnostics.Process.GetCurrentProcess().Handle, (IntPtr)(-1), (IntPtr)(-1)); }
+}
+"@
+} catch {}
 
 $ProcPath = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
 $IsExe    = ([IO.Path]::GetFileNameWithoutExtension($ProcPath) -notmatch '^(powershell|pwsh)(_ise)?$')
-$AppVersion = '1.2.1'
+$AppVersion = '1.2.2'
 $Self     = $MyInvocation.MyCommand.Path
 if ($IsExe -or -not $Self) { $Self = $ProcPath }
 $Root    = Split-Path -Parent $Self
@@ -19,6 +28,7 @@ $Options = Join-Path $Root 'options.ini'
 $GameDir = Join-Path $Root 'game-dir.txt'
 $Pipes   = Join-Path $Root 'cache\pipelines'
 $Saved   = Join-Path $Root 'launcher-settings.json'
+$SessionsFile = Join-Path $Root 'launcher-sessions.json'
 $Icon    = Join-Path $Root 'LarpingLauncher.ico'
 $Ps      = 'powershell.exe'
 
@@ -82,7 +92,7 @@ function Get-InstalledVersion {
     if (Test-Path $exe) { try { $pv = (Get-Item $exe).VersionInfo.ProductVersion; if ($pv) { return "v$pv" } } catch {} }
     return ''
 }
-$iniMap = @{ 'Default' = 'default'; 'Off' = 'off'; 'On' = 'on'; 'Boost' = 'boost'; 'DLSS' = 'dlss'; 'FSR' = 'fsr'
+$iniMap = @{ '1080p' = '1920x1080'; '1440p' = '2560x1440'; '4K' = '3840x2160'; 'Default' = 'default'; 'Off' = 'off'; 'On' = 'on'; 'Boost' = 'boost'; 'DLSS' = 'dlss'; 'FSR' = 'fsr'
              'Quality' = 'quality'; 'Balanced' = 'balanced'; 'Performance' = 'performance'; 'Full' = 'full'
              '1 down' = '1 level down'; '2 down' = '2 levels down' }
 function ConvTo-Ini($text) { if ($iniMap.ContainsKey($text)) { return $iniMap[$text] } else { return "$text".ToLower() } }
@@ -167,6 +177,92 @@ function Write-UserEnv {
         [IO.File]::WriteAllLines($uf, $new, (New-Object Text.UTF8Encoding($false)))
     }
 }
+function Get-CrashFile {
+    return (Get-ChildItem -Path (Join-Path (Join-Path (Join-Path $Root 'data') '*') 'crashes*') -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1)
+}
+function Open-CrashLog {
+    $cf = Get-CrashFile
+    if ($cf) { Start-Process notepad.exe -ArgumentList "`"$($cf.FullName)`"" }
+    else { [void][Windows.Forms.MessageBox]::Show('There is no crash log yet. That is good news.', 'Crash log') }
+}
+function Start-SaveBackup {
+    $dirs = New-Object System.Collections.ArrayList
+    $dataRoot = Join-Path $Root 'data'
+    if (Test-Path $dataRoot) {
+        foreach ($d in (Get-ChildItem -Path $dataRoot -Directory -ErrorAction SilentlyContinue)) {
+            foreach ($n in 'saves', 'storage') {
+                $sp = Join-Path $d.FullName $n
+                if (Test-Path -LiteralPath $sp) { [void]$dirs.Add($sp) }
+            }
+        }
+    }
+    if ($dirs.Count -eq 0) {
+        [void][Windows.Forms.MessageBox]::Show('No saves found yet. Start the game once so it can create them.', 'Back up saves')
+        return
+    }
+    $desk = [Environment]::GetFolderPath('Desktop'); if (-not $desk) { $desk = $Root }
+    $zip = Join-Path $desk ('LarpCity-saves-backup-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.zip')
+    $ans = [Windows.Forms.MessageBox]::Show("Back up your saves to:`n$zip`n`nIt runs in the background and tells you when it is done.", 'Back up saves', 'OKCancel', 'Question')
+    if ($ans -ne 'OK') { return }
+    Start-Process $Ps -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$BackupPath`" -Zip `"$zip`" -Dirs `"$($dirs -join '|')`""
+}
+function Get-ReportText {
+    $h = $script:lastHealth
+    $L = New-Object System.Collections.ArrayList
+    $lc = 'unknown'; if ($verTok) { $lc = $verTok }
+    [void]$L.Add("LarpingLauncher v$AppVersion")
+    [void]$L.Add("LarpCity: $lc")
+    if ($h -and $h.Os) { [void]$L.Add("Windows: $($h.Os)") }
+    $gn = 'not detected'; if ($gpu) { $gn = $gpu.Name }
+    $drv = ''; if ($h -and $h.Drv) { $drv = ", driver $($h.Drv)" }
+    $vr = ''; if ($h -and $null -ne $h.Tot) { $vr = ", $($h.Tot) MB VRAM ($($h.Used) MB in use)" } elseif ($gpu) { $vr = ", $($gpu.Mb) MB VRAM" }
+    [void]$L.Add("GPU: $gn$drv$vr")
+    if ($h -and $h.Cpu) { [void]$L.Add("CPU: $($h.Cpu)") }
+    if ($h -and $null -ne $h.FreeGb) { $pf = ''; if ($h.PageKnown) { if ($h.AutoPage) { $pf = ', page file system managed' } else { $pf = ', page file custom size' } }; [void]$L.Add("RAM: $($h.TotGb) GB ($($h.FreeGb) GB free)$pf") }
+    if ($h -and $h.Dl) { [void]$L.Add("Game drive: $($h.Type), $($h.FreeG) GB free") }
+    $cs = Get-CacheState (Get-CacheInfo); [void]$L.Add("Shader cache: $($cs.Long)")
+    [void]$L.Add("Launcher: profile=$($segProf.Tag.Value), frame_rate=$($segFps.Tag.Value), vram_budget=$($segVram.Tag.Value), prompts=$($segPrompt.Tag.Value), input=$($segInput.Tag.Value)")
+    [void]$L.Add("Options: fullscreen=$($tgFull.Tag.On), extra_program=$($tgExtra.Tag.On), close_explorer=$($tgExplorer.Tag.On), power_plan=$($tgPower.Tag.On), cpu_priority=$($tgPrio.Tag.On)")
+    $gv = @(); foreach ($k in 'upscaler', 'upscaler_mode', 'frame_generation', 'reflex', 'texture_detail', 'resolution') { $gv += ("$k=" + (Get-IniAt $script:Settings $k 'n/a')) }
+    [void]$L.Add('Game settings: ' + ($gv -join ', '))
+    if ($h -and $null -ne $h.CrashTime) { [void]$L.Add("Crash log last written: $(([datetime]$h.CrashTime).ToString('g'))") }
+    return ($L -join "`r`n")
+}
+function Copy-Report {
+    $txt = Get-ReportText
+    try {
+        [Windows.Forms.Clipboard]::SetText($txt)
+        [void][Windows.Forms.MessageBox]::Show("Copied to the clipboard. Paste it into your bug report:`r`n`r`n$txt", 'Report info')
+    } catch {
+        [void][Windows.Forms.MessageBox]::Show("Could not copy to the clipboard. Here is the text:`r`n`r`n$txt", 'Report info')
+    }
+}
+function Set-OwnPriority($name) {
+    $script:prioCur = $name
+    try { [Diagnostics.Process]::GetCurrentProcess().PriorityClass = $name } catch {}
+}
+function Trim-Memory { try { [LlMem]::Trim() } catch { try { [GC]::Collect() } catch {} } }
+function Format-Dur($sec) {
+    $sec = [int64]$sec
+    if ($sec -lt 60) { return "${sec}s" }
+    $h = [int][Math]::Floor($sec / 3600); $m = [int][Math]::Floor(($sec % 3600) / 60)
+    if ($h -eq 0) { return "${m}m" }
+    return ('{0}h {1:00}m' -f $h, $m)
+}
+function Format-Clock($ts) { return ('{0:00}:{1:00}:{2:00}' -f [int][Math]::Floor($ts.TotalHours), $ts.Minutes, $ts.Seconds) }
+function Load-Playtime {
+    if (-not $tgTrack.Tag.On) { $lblStats.Text = "Play time tracking is off.`nTurn it on in the Launch tab."; return }
+    $list = @()
+    if (Test-Path -LiteralPath $SessionsFile) { try { $list = @(ConvertFrom-Json -InputObject (Get-Content -LiteralPath $SessionsFile -Raw)) } catch {} }
+    $total = [int64]0; $today = [int64]0; $week = [int64]0; $last = [int64]0; $n = 0; $now = Get-Date
+    foreach ($e in $list) {
+        try { $sec = [int64]$e.seconds; $st = [datetime]$e.start } catch { continue }
+        $n++; $total += $sec; $last = $sec
+        if ($st.Date -eq $now.Date) { $today += $sec }
+        if ($st -ge $now.AddDays(-7)) { $week += $sec }
+    }
+    $lblStats.Text = ("Last session: {0}   |   Today: {1}`nLast 7 days: {2}   |   Total: {3}`nSessions counted: {4}" -f (Format-Dur $last), (Format-Dur $today), (Format-Dur $week), (Format-Dur $total), $n)
+}
 function Open-ControlsFile {
     $c = Join-Path $Root 'controls.ini'
     if (-not (Test-Path $c)) {
@@ -191,14 +287,17 @@ function Get-HagsOn {
 }
 
 # helper that runs beside the game (priority + restore power plan)
+$BackupPath = Join-Path $env:TEMP 'larp-backup.ps1'
 $HelperPath = Join-Path $env:TEMP 'larp-helper.ps1'
 @'
-param([int]$Prio, [string]$Guid, [int]$Full, [string]$Exe, [int]$Delay, [int]$Admin, [int]$KillExplorer)
+param([int]$Prio, [string]$Guid, [int]$Full, [string]$Exe, [int]$Delay, [int]$Admin, [int]$KillExplorer, [string]$Sessions)
 $p = $null
 for ($i = 0; $i -lt 900 -and -not $p; $i++) {
     $p = Get-Process -Name larp -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $p) { Start-Sleep -Seconds 1 }
 }
+$st0 = $null
+if ($p) { try { $st0 = $p.StartTime } catch {} }
 try {
     if ($p) {
         if ($Prio) { try { $p.PriorityClass = 'High' } catch {} }
@@ -239,6 +338,29 @@ public class LlWin {
         }
         if ($KillExplorer) { try { Get-Process -Name explorer -ErrorAction SilentlyContinue | Stop-Process -Force } catch {} }
         $p.WaitForExit()
+        if ($Sessions) {
+            try {
+                if (-not $st0) { $st0 = Get-Date }
+                $secs = [int64]([Math]::Max(0, ((Get-Date) - $st0).TotalSeconds))
+                if ($secs -ge 30) {
+                    $list = New-Object System.Collections.ArrayList
+                    if (Test-Path -LiteralPath $Sessions) {
+                        try {
+                            $raw = ConvertFrom-Json -InputObject (Get-Content -LiteralPath $Sessions -Raw)
+                            foreach ($x in @($raw)) {
+                                if ($x -and $x.start) {
+                                    $sv = $x.start; if ($sv -is [datetime]) { $sv = $sv.ToString('o') }
+                                    [void]$list.Add([pscustomobject]@{ start = "$sv"; seconds = [int64]$x.seconds })
+                                }
+                            }
+                        } catch {}
+                    }
+                    [void]$list.Add([pscustomobject]@{ start = $st0.ToString('o'); seconds = $secs })
+                    while ($list.Count -gt 1000) { $list.RemoveAt(0) }
+                    ConvertTo-Json -InputObject @($list.ToArray()) -Compress | Set-Content -LiteralPath $Sessions -Encoding UTF8
+                }
+            } catch {}
+        }
     }
 } finally {
     if ($KillExplorer) {
@@ -247,6 +369,18 @@ public class LlWin {
     if ($Guid) { powercfg /setactive $Guid | Out-Null }
 }
 '@ | Set-Content -Path $HelperPath -Encoding ASCII
+@'
+param([string]$Zip, [string]$Dirs)
+Add-Type -AssemblyName System.Windows.Forms
+try {
+    $list = @($Dirs -split '\|' | Where-Object { $_ })
+    Compress-Archive -LiteralPath $list -DestinationPath $Zip -Force -ErrorAction Stop
+    $mb = [Math]::Round((Get-Item -LiteralPath $Zip).Length / 1MB, 1)
+    [void][Windows.Forms.MessageBox]::Show("Saves backed up ($mb MB):`n$Zip", 'LarpingLauncher')
+} catch {
+    [void][Windows.Forms.MessageBox]::Show("The backup failed: $($_.Exception.Message)", 'LarpingLauncher')
+}
+'@ | Set-Content -Path $BackupPath -Encoding ASCII
 
 # ---------- UI building blocks ----------
 function Set-Round($c, $r) {
@@ -470,6 +604,7 @@ $script:play = New-Action $pp 'PLAY' $R 428 660 {
         if ($ans -ne 'Yes') { return }
         'chrome', 'msedge', 'firefox', 'discord', 'spotify' | ForEach-Object { Stop-Process -Name $_ -Force -ErrorAction SilentlyContinue }
     }
+    Set-OwnPriority 'Normal'
     Save-All
     $oldGuid = ''
     if ($tgPower.Tag.On) {
@@ -505,14 +640,25 @@ $script:play = New-Action $pp 'PLAY' $R 428 660 {
     $prio = if ($tgPrio.Tag.On) { 1 } else { 0 }
     $full = if ($useExtras -and $tgFull.Tag.On) { 1 } else { 0 }
     $kx = if ($tgExplorer.Tag.On) { 1 } else { 0 }
-    if ($prio -or $oldGuid -or $full -or $exeAfter -or $kx) {
-        Start-Process $Ps -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$HelperPath`" -Prio $prio -Guid `"$oldGuid`" -Full $full -Exe `"$exeAfter`" -Delay $delay -Admin $adm -KillExplorer $kx"
-    }
-    $f.Close()
+    $sess = ''; if ($tgTrack.Tag.On) { $sess = $SessionsFile }
+    Start-Process $Ps -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$HelperPath`" -Prio $prio -Guid `"$oldGuid`" -Full $full -Exe `"$exeAfter`" -Delay $delay -Admin $adm -KillExplorer $kx -Sessions `"$sess`""
+    if ($tgKeepOpen.Tag.On) {
+        Set-OwnPriority 'BelowNormal'; Trim-Memory
+        $script:awaitUntil = (Get-Date).AddSeconds(90); Update-Session
+    } else { $f.Close() }
 } $true
 $script:play.Height = 64; $script:play.Top = 428; $script:play.Font = New-Object Drawing.Font('Segoe UI', 18, [Drawing.FontStyle]::Bold); Set-Round $script:play 12
 [void](New-Text $pp 'In game:  F9 performance panel (FPS, 1% lows, VRAM)  |  F10 settings (upscaler, frame generation, Reflex)  |  F7 first-person view' 40 512 8.5 $Dim)
-[void](New-Text $pp 'To close the game: press Alt+F4, or open this launcher again and press STOP GAME.' 40 532 8.5 $Dim)
+[void](New-Text $pp 'To close the game: press Alt+F4, or press STOP GAME here.' 40 532 8.5 $Dim)
+$sc = New-Panel $pp 40 556 660 88 $Card
+[void](New-Text $sc 'SESSION' 14 8 7.5 $Accent $true)
+$lblTimer = New-Text $sc 'Not playing' 14 28 22 $Dim $true 270 44
+$lblStats = New-Text $sc '' 300 12 8.5 $Dim $false 270 64
+[void](New-Action $sc 'Clear' 646 14 60 {
+    $ans = [Windows.Forms.MessageBox]::Show('Clear your saved play time history?', 'Play time', 'YesNo', 'Question')
+    if ($ans -eq 'Yes') { Remove-Item -LiteralPath $SessionsFile -Force -ErrorAction SilentlyContinue; Load-Playtime }
+})
+Set-Round $sc 10
 
 # ===== GRAPHICS =====
 $gp = $pages['Graphics']
@@ -527,7 +673,9 @@ $gfx = @(
     @('Frame generation', 'Extra frames between real ones (2x-6x).', 'frame_generation', @('Default', 'Off', '2x', '3x', '4x', '5x', '6x')),
     @('Reflex', 'Lower input delay on NVIDIA cards.', 'reflex', @('Default', 'Off', 'On', 'Boost')),
     @('Texture detail', 'Lower it if the VRAM row in F9 fills up.', 'texture_detail', @('Default', 'Full', '1 down', '2 down')),
-    @('Window size', 'Resolution the game uses. Needs a restart.', 'resolution', @('Default', '1920x1080', '2560x1440', '3840x2160'))
+    @('Reflection quality', 'Restart the game to apply.', 'reflection_quality', @('Default', 'Low', 'Medium', 'High', 'Ultra')),
+    @('First-person view', 'Same as pressing F7 in game.', 'first_person', @('Default', 'Off', 'On')),
+    @('Window size', 'Needs a restart.', 'resolution', @('Default', '1080p', '1440p', '3440x1440', '4K'))
 )
 foreach ($gr in $gfx) {
     $items = @($gr[3]); $key = $gr[2]
@@ -592,6 +740,12 @@ $tgFull = New-Toggle $lp $R $y $false
 $y += 54
 New-Row $lp $y 'Play the intro video' 'Off skips it (the default).' 400
 $tgIntro = New-Toggle $lp $R $y $false
+$y += 54
+New-Row $lp $y 'Keep launcher open while you play' 'Shows a session timer. Idle, low priority, almost no CPU.' 440
+$tgKeepOpen = New-Toggle $lp $R $y $true
+$y += 54
+New-Row $lp $y 'Track play time' 'Saves how long each session lasted on this PC. Nothing is sent.' 440
+$tgTrack = New-Toggle $lp $R $y $true
 $y += 54
 New-Row $lp $y 'Run another program' 'Mod tools or injectors. Not on the very first start: it slows shader building.' 400
 $tgExtra = New-Toggle $lp $R $y $false
@@ -665,11 +819,12 @@ $tgExplorer = New-Toggle $pgSetup $R $y $false
 # ===== HEALTH =====
 $hp = $pages['Health']
 [void](New-Text $hp 'Health check' 40 30 26 $Text $true)
-[void](New-Text $hp 'A quick look before you play. Nothing runs once the game is open.' 42 80 9.5 $Dim)
+[void](New-Text $hp 'A quick look before you play. Nothing runs once the game is open. Copy report info gathers what a bug report needs.' 42 80 9.5 $Dim 660 20)
 [void](New-Action $hp 'Run check' $R 22 120 { Run-Health } $true)
+[void](New-Action $hp 'Copy report info' ($R - 130) 22 150 { if ($script:lastHealth) { Copy-Report } else { $script:copyAfter = $true; Run-Health } })
 $healthLbl = @{}
 $y = 112
-foreach ($hn in 'Graphics driver', 'VRAM in use now', 'Free RAM', 'Page file', 'Game drive', 'Shader cache', 'Game Mode and power plan') {
+foreach ($hn in 'Graphics driver', 'VRAM in use now', 'Free RAM', 'Page file', 'Game drive', 'Shader cache', 'Game Mode and power plan', 'Crash log') {
     New-Row $hp $y $hn ''
     $hl = New-Text $hp '' 300 ($y + 13) 10 $Dim $true 400 26
     $hl.TextAlign = 'MiddleRight'
@@ -693,17 +848,10 @@ $tools = @(
         $cmd = "Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' -Name HwSchMode -Value $val -Type DWord; Write-Host 'Done. REBOOT to apply.'; Read-Host 'Press Enter'"
         Start-Process $Ps -Verb RunAs -ArgumentList "-NoProfile -Command `"$cmd`""
         [void][Windows.Forms.MessageBox]::Show('Changed. Restart Windows for it to take effect. Click again later to undo.', 'GPU scheduling') }),
-    @('Controls', 'Open controls.ini (created from the example if missing).', 'Edit', {
-        $c = Join-Path $Root 'controls.ini'
-        if (-not (Test-Path $c)) {
-            $ex = Join-Path $Root 'controls.example.ini'
-            if (-not (Test-Path $ex)) { $ex = Join-Path $Root 'controls_example.ini' }
-            if (Test-Path $ex) { Copy-Item $ex $c }
-        }
-        if (Test-Path $c) { Start-Process notepad.exe $c } }),
     @('Updates', '', 'Old folder...', { Start-UpdateFlow }),
-    @('Logs', 'Create a ZIP of logs for a bug report.', 'Zip logs', {
+    @('Logs', 'Zip logs for a bug report, or open the crash log.', 'Zip logs', {
         Start-Process $Ps -ArgumentList "-NoProfile -NoExit -Command `"Set-Location '$Root'; & '$(Join-Path $Bin 'larp.exe')' zip-logs`"" }),
+    @('Saves', 'Zip your saves to the Desktop. Do this before updates.', 'Back up', { Start-SaveBackup }),
     @('Shader cache', 'Open the cache folder. Do not delete it or data\ (saves).', 'Open', {
         $c = Join-Path $Root 'cache'; if (Test-Path $c) { Start-Process explorer.exe $c } }),
     @('Shortcut', 'Add LarpingLauncher to your Desktop and Start menu.', 'Create', {
@@ -738,6 +886,7 @@ foreach ($t in $tools) {
     }
     New-Row $tp $y $t[0] $t[1] 440
     [void](New-Action $tp $t[2] $R $y 120 $t[3] ($t[0] -eq 'Shortcut'))
+    if ($t[0] -eq 'Logs') { [void](New-Action $tp 'Crashes' ($R - 130) $y 110 { Open-CrashLog }) }
     $y += 54
 }
 New-Row $tp $y 'Check for updates on start' 'One request to the public release list. Nothing about you is sent.' 440
@@ -779,7 +928,7 @@ function Save-Settings {
        game = $tgGame.Tag.On; kill = $tgKill.Tag.On; explorer = $tgExplorer.Tag.On; full = $tgFull.Tag.On; intro = $tgIntro.Tag.On
        prompts = $segPrompt.Tag.Value; input = $segInput.Tag.Value; dsTriggers = $tgDs.Tag.On
        extra = $tgExtra.Tag.On; extraPath = $script:extraPath; when = $segWhen.Tag.Value
-       delay = $segDelay.Tag.Value; admin = $tgAdmin.Tag.On; updCheck = $tgUpd.Tag.On } | ConvertTo-Json | Set-Content $Saved
+       delay = $segDelay.Tag.Value; admin = $tgAdmin.Tag.On; updCheck = $tgUpd.Tag.On; keepOpen = $tgKeepOpen.Tag.On; trackTime = $tgTrack.Tag.On } | ConvertTo-Json | Set-Content $Saved
 }
 function Save-All {
     try {
@@ -794,13 +943,14 @@ function Save-All {
         }
         Write-UserEnv
         Save-Settings
+        Load-Playtime
     } catch {}
 }
 function Reset-Settings {
     Set-SegValue $segProf 'Series S'; Set-SegValue $segFps '60'; Set-SegValue $segVram 'default'; Set-SegValue $segHeap $heapAuto
     Set-Toggle $tgPower $true; Set-Toggle $tgPrio $true; Set-Toggle $tgGame $true; Set-Toggle $tgKill $false; Set-Toggle $tgExplorer $false
     Set-Toggle $tgFull $false; Set-Toggle $tgIntro $false; Set-SegValue $segPrompt 'Auto'; Set-SegValue $segInput 'Auto'; Set-Toggle $tgDs $true
-    Set-Toggle $tgExtra $false; Set-Toggle $tgAdmin $false; Set-Toggle $tgUpd $true
+    Set-Toggle $tgExtra $false; Set-Toggle $tgAdmin $false; Set-Toggle $tgUpd $true; Set-Toggle $tgKeepOpen $true; Set-Toggle $tgTrack $true
     Set-SegValue $segWhen 'Before game'; Set-SegValue $segDelay '0'; $script:extraPath = ''; Set-ExtraLabel
     Save-All
 }
@@ -817,6 +967,7 @@ if (Test-Path $Saved) {
         Set-Toggle $tgFull (Get-JsonBool $s.full $false); Set-Toggle $tgIntro (Get-JsonBool $s.intro $false)
         Set-Toggle $tgExtra (Get-JsonBool $s.extra $false); Set-Toggle $tgAdmin (Get-JsonBool $s.admin $false)
         Set-Toggle $tgDs (Get-JsonBool $s.dsTriggers $true); Set-Toggle $tgUpd (Get-JsonBool $s.updCheck $true)
+        Set-Toggle $tgKeepOpen (Get-JsonBool $s.keepOpen $true); Set-Toggle $tgTrack (Get-JsonBool $s.trackTime $true)
         if ($s.prompts -and $s.prompts -ne 'Default') { Set-SegValue $segPrompt $s.prompts }
         if ($s.input) { Set-SegValue $segInput $s.input }
         if ($s.when) { Set-SegValue $segWhen $s.when }
@@ -829,7 +980,7 @@ Set-ExtraLabel
 # ---------- background work (never blocks the window) ----------
 $script:cacheAt = [datetime]::MinValue; $script:cacheN = 0; $script:cacheBytes = [int64]0; $script:cacheNewest = [datetime]::MinValue
 $script:bgBusy = $false; $script:bgHandle = $null; $script:bgShell = $null; $script:pendHealth = $false; $script:pendUpd = $false
-$script:running = $false; $script:needGame = $false
+$script:running = $false; $script:needGame = $false; $script:lastHealth = $null; $script:copyAfter = $false
 $BgScript = {
     param($Pipes, $Root, $Health, $CheckUpdate)
     $res = @{}
@@ -862,6 +1013,12 @@ $BgScript = {
                 $h.Dl = $dl; $h.FreeG = [Math]::Round($dinfo.AvailableFreeSpace / 1GB, 0); $h.Type = 'type unknown'
                 try { $mt = (Get-Partition -DriveLetter $dl -ErrorAction Stop | Get-Disk -ErrorAction Stop | Get-PhysicalDisk -ErrorAction Stop).MediaType; if ($mt) { $h.Type = "$mt" } } catch {}
             }
+        } catch {}
+        try { $pr = Get-WmiObject Win32_Processor | Select-Object -First 1; $h.Cpu = "$($pr.Name)".Trim() } catch {}
+        try { $os2 = Get-WmiObject Win32_OperatingSystem; $h.Os = "$($os2.Caption) $($os2.Version)".Trim() } catch {}
+        try {
+            $cf = Get-ChildItem -Path (Join-Path (Join-Path (Join-Path $Root 'data') '*') 'crashes*') -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+            if ($cf) { $h.CrashTime = $cf.LastWriteTime; $h.CrashSize = $cf.Length }
         } catch {}
         $h.Gm = 'on'
         try { if ((Get-ItemProperty 'HKCU:\Software\Microsoft\GameBar' -ErrorAction Stop).AutoGameModeEnabled -eq 0) { $h.Gm = 'off' } } catch {}
@@ -897,6 +1054,7 @@ function Get-CacheState($ci) {
 }
 function Set-Health($name, $text, $color) { $healthLbl[$name].Text = $text; $healthLbl[$name].ForeColor = $color }
 function Apply-Health($h) {
+    $script:lastHealth = $h
     if ($h.Drv) { Set-Health 'Graphics driver' "NVIDIA driver $($h.Drv)" $Good } else { Set-Health 'Graphics driver' 'nvidia-smi not found' $Warn }
     if ($null -ne $h.Used) {
         if ($h.Used -lt 1200) { Set-Health 'VRAM in use now' "$($h.Used) MB of $($h.Tot) MB: plenty free" $Good }
@@ -917,6 +1075,12 @@ function Apply-Health($h) {
     $cs = Get-CacheState (Get-CacheInfo)
     Set-Health 'Shader cache' $cs.Long $cs.Color
     if ($h.Gm -eq 'off') { Set-Health 'Game Mode and power plan' "Game Mode off | plan: $($h.Plan)" $Warn } else { Set-Health 'Game Mode and power plan' "Game Mode on | plan: $($h.Plan)" $Good }
+    if ($null -ne $h.CrashTime) {
+        $ct = [datetime]$h.CrashTime; $when = $ct.ToString('g')
+        if ([int64]$h.CrashSize -eq 0) { Set-Health 'Crash log' 'Empty' $Good }
+        elseif (((Get-Date) - $ct) -lt [TimeSpan]::FromHours(24)) { Set-Health 'Crash log' "Updated ${when}: see Tools > Crashes" $Warn }
+        else { Set-Health 'Crash log' "Last entry $when" $Dim }
+    } else { Set-Health 'Crash log' 'No crash log' $Good }
 }
 function Set-UpdateUi($color, $short, $long) {
     $dot = [string][char]0x25CF + ' '
@@ -959,7 +1123,7 @@ function Check-Bg {
     $res = $null; if ($out -and $out.Count -gt 0) { $res = $out[0] }
     if ($res) {
         $script:cacheN = [int]$res.N; $script:cacheBytes = [int64]$res.Bytes; $script:cacheNewest = [datetime]$res.Newest; $script:cacheAt = Get-Date
-        if ($script:bgHealth -and $res.H) { Apply-Health $res.H }
+        if ($script:bgHealth -and $res.H) { Apply-Health $res.H; if ($script:copyAfter) { $script:copyAfter = $false; Copy-Report } }
         if ($script:bgUpd) { Apply-Update $res.Upd }
         Refresh-Status
     } elseif ($script:bgUpd) { Apply-Update @{ Ok = $false } }
@@ -975,7 +1139,40 @@ function Run-Health {
 $script:bgTimer = New-Object Windows.Forms.Timer
 $script:bgTimer.Interval = 300
 $script:bgTimer.Add_Tick({ Check-Bg })
-$f.Add_FormClosing({ try { $script:bgTimer.Stop() } catch {} })
+$f.Add_FormClosing({ try { $script:bgTimer.Stop(); $script:sessTimer.Stop() } catch {} })
+$script:gameProc = $null; $script:sessStart = Get-Date; $script:reloadAt = $null; $script:awaitUntil = $null; $script:prioCur = 'Normal'
+function Update-Session {
+    $min = ($f.WindowState -eq 'Minimized')
+    $p = $script:gameProc
+    if ($p) {
+        $ended = $false; try { $ended = [bool]$p.HasExited } catch { $ended = $true }
+        if ($ended) {
+            $script:gameProc = $null; $script:reloadAt = (Get-Date).AddSeconds(4)
+            $lblTimer.Text = 'Not playing'; $lblTimer.ForeColor = $Dim
+            Refresh-Status
+        } elseif (-not $min) {
+            $lblTimer.Text = 'Session  ' + (Format-Clock ((Get-Date) - $script:sessStart)); $lblTimer.ForeColor = $Accent
+        }
+    } else {
+        $found = Get-Process -Name larp -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($found) {
+            $script:gameProc = $found; $script:awaitUntil = $null
+            try { $script:sessStart = $found.StartTime } catch { $script:sessStart = Get-Date }
+            $lblTimer.Text = 'Session  ' + (Format-Clock ((Get-Date) - $script:sessStart)); $lblTimer.ForeColor = $Accent
+            Refresh-Status
+        }
+    }
+    if ($script:reloadAt -and (Get-Date) -ge $script:reloadAt) { $script:reloadAt = $null; Load-Playtime }
+    $want = 5000
+    if ($script:gameProc) { if ($min) { $want = 10000 } else { $want = 1000 } }
+    elseif ($script:awaitUntil -and (Get-Date) -lt $script:awaitUntil) { $want = 1000 }
+    elseif ($script:reloadAt) { $want = 1000 }
+    if ($script:sessTimer.Interval -ne $want) { $script:sessTimer.Interval = $want }
+}
+$script:sessTimer = New-Object Windows.Forms.Timer
+$script:sessTimer.Interval = 5000
+$script:sessTimer.Add_Tick({ Update-Session })
+$f.Add_Resize({ Update-Session })
 Set-UpdateUi $Dim 'Not checked yet' 'Not checked yet'
 
 function Set-Chip($lbl, $text, $color) { $lbl.Text = [string][char]0x25CF + ' ' + $text; $lbl.ForeColor = $color }
@@ -1018,7 +1215,7 @@ function Refresh-Status {
 }
 
 Show-Page 'Play'
-$f.Add_Shown({ Refresh-Status; if ($tgUpd.Tag.On) { Start-BgScan $false $true } })
+$f.Add_Shown({ Refresh-Status; Load-Playtime; $script:sessTimer.Start(); Update-Session; if ($tgUpd.Tag.On) { Start-BgScan $false $true } })
 $f.Add_Activated({ Refresh-Status })
 $f.ShowInTaskbar = $true
 [Windows.Forms.Application]::Run($f)
